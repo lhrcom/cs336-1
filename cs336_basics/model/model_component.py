@@ -39,8 +39,8 @@ class positionwise_feedforward(nn.Module):
         self.linear2 = Linear(d_ff, d_model, device=device, dtype=dtype)
         self.linear3 = Linear(d_model, d_ff, device=device, dtype=dtype)
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-    
-        return self.linear2((self.linear1(x) * torch.sigmoid(self.linear1(x))) * self.linear3(x))
+        z = self.linear1(x)
+        return self.linear2((z * torch.sigmoid(z)) * self.linear3(x))
 
         
 # RoPE

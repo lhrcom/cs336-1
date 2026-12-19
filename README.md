@@ -1,4 +1,4 @@
-# CS336 Assignment 1: Transformer Language Model from Scratch
+# Transformer Language Model from Scratch
 
 A from-scratch PyTorch implementation of a byte-level BPE tokenizer and a decoder-only Transformer language model (Pre-Norm with RMSNorm, SwiGLU, and RoPE), trained and evaluated on TinyStories following Stanford CS336 Assignment 1.
 

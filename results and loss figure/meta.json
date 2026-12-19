@@ -1,0 +1,19 @@
+{
+  "git_commit": "97a7cf9",
+  "git_dirty": true,
+  "device": "cuda",
+  "gpu_name": "NVIDIA L4",
+  "gpu_mem_gb": 22.03,
+  "world_size": 1,
+  "torch_version": "2.11.0+cu130",
+  "cuda_version": "13.0",
+  "triton_version": "3.6.0",
+  "dtype": "float32",
+  "matmul_precision": "high",
+  "effective_precision": "tf32",
+  "compiled": true,
+  "num_params": 22696448,
+  "num_non_embed_params": 17576448,
+  "flops_per_step": 3660922748928,
+  "gpu_peak_tflops": null
+}

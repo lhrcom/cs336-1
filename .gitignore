@@ -168,3 +168,7 @@ data/
 cs336_basics/checkpoint/
 *.pt
 !tests/fixtures/**/*.pt
+
+/results and loss figure/train.log
+
+/results and loss figure/generated_text.txt

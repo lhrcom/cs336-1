@@ -1,4 +1,19 @@
 import torch
+
+
+def unwrap_model(model):
+    """如果是 torch.compile 包装后的模型，取出原始 nn.Module。"""
+    return getattr(model, "_orig_mod", model)
+
+
+def strip_orig_mod_prefix(state_dict: dict) -> dict:
+    """兼容旧 checkpoint：去掉 torch.compile 带来的 '_orig_mod.' 键前缀。"""
+    prefix = "_orig_mod."
+    if any(k.startswith(prefix) for k in state_dict):
+        return {k.removeprefix(prefix): v for k, v in state_dict.items()}
+    return state_dict
+
+
 class checkpointing():
     def save_checkpoint(self,model, optimizer, iteration, out, extra=None):
         """
@@ -13,7 +28,7 @@ class checkpointing():
             extra (dict | None): 续训需要的其他状态（随机数状态、已用时间等），存在 "extra" 键下。
         """
         obj = {
-            "model": model.state_dict(),
+            "model": unwrap_model(model).state_dict(),
             "optimizer": optimizer.state_dict(),
             "iteration": iteration,
             "extra": extra or {},
@@ -37,7 +52,7 @@ class checkpointing():
                 int: the previously-serialized number of iterations.
          """
         ckpt = torch.load(src, map_location=map_location)
-        model.load_state_dict(ckpt["model"])
+        unwrap_model(model).load_state_dict(strip_orig_mod_prefix(ckpt["model"]))
         optimizer.load_state_dict(ckpt["optimizer"])
         if return_extra:
             return ckpt["iteration"], ckpt.get("extra", {})

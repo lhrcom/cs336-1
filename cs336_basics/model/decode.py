@@ -3,6 +3,7 @@ from dataclasses import fields
 from pathlib import Path
 
 import torch
+from cs336_basics.model.checkpoint import strip_orig_mod_prefix
 from cs336_basics.model.config import Config, build_model, get_device
 from cs336_basics.tokenization import Tokenizer
 from cs336_basics.model.model_component import softmax
@@ -22,7 +23,7 @@ def load_model(ckpt_path, device):
     ckpt = torch.load(ckpt_path, map_location=device)
     cfg = load_config(ckpt, ckpt_path)
     model = build_model(cfg, device).to(device)   # 和 train.py 一样：部分层建在 CPU 上，统一搬到 device
-    model.load_state_dict(ckpt["model"])
+    model.load_state_dict(strip_orig_mod_prefix(ckpt["model"]))
     model.eval()
     return model, cfg
 

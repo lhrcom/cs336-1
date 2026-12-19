@@ -14,7 +14,7 @@ from cs336_basics.model.grad_clipping import gradient_clipping
 from cs336_basics.model.loaddata import data_loading
 from cs336_basics.model.checkpoint import checkpointing
 from cs336_basics.model.lr_schedule import learning_rate_schedule
-from cs336_basics.model.experiment_log import ExperimentLogger, make_run_name
+from cs336_basics.model.experiment_log import ExperimentLogger, collect_meta, make_run_name
 from cs336_basics.paths import require
 
 
@@ -67,13 +67,18 @@ def train(cfg: Config):
     rng = np.random.default_rng(cfg.seed)
     # TF32
     torch.set_float32_matmul_precision('high')
-    model = build_model(cfg, device).to(device)   # 注意力层建在 CPU 上，统一搬到 device
+    raw_model = build_model(cfg, device).to(device)   # 注意力层建在 CPU 上，统一搬到 device
+    model = torch.compile(raw_model)
     optimizer = AdamW(model.parameters(), lr=cfg.lr, betas=(cfg.beta1, cfg.beta2), weight_decay=cfg.weight_decay)
 
     if cfg.resume and not cfg.run_name:
         raise ValueError("--resume 1 需要同时指定 --run_name(要续训哪个 run),否则会新建一个 run 目录")
     run_name = cfg.run_name or make_run_name(cfg)
     logger = ExperimentLogger(cfg, run_name)
+    meta = collect_meta(cfg, raw_model, device, compiled=True)
+    logger.write_meta(meta)
+    flops_per_step = meta["flops_per_step"]
+    gpu_peak_tflops = meta["gpu_peak_tflops"]
     ckpt_path = cfg.ckpt_path or str(logger.run_dir / "model.pt")
     Path(ckpt_path).parent.mkdir(parents=True, exist_ok=True)
     ckpt = checkpointing()
@@ -108,7 +113,13 @@ def train(cfg: Config):
     def train_elapsed():
         return elapsed_offset + time.perf_counter() - start_time - eval_time_total
 
-    # 吞吐量统计区间
+    # 吞吐量统计区间（跳过前 perf_warmup_steps 步以剔除 torch.compile 编译与预热开销）
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats(device)
+    perf_warmup_steps = 5
+    warmup_end_step = start_step + perf_warmup_steps
+    steady_steps = 0
+    steady_time = 0.0
     interval_start = time.perf_counter()
     steps_in_interval = 0
     
@@ -133,17 +144,40 @@ def train(cfg: Config):
 
         # 训练指标
         if is_log_step:
-            loss_val = loss.item()     # .item() 会等 GPU 算完，之后读时间才准
+            loss_val = loss.item()     # .item() 会等 GPU 算完，之后读时间才准（无需额外 synchronize）
             interval_time = time.perf_counter() - interval_start
-            logger.log({
+            step_time_sec = interval_time / steps_in_interval
+            record = {
                 "step": step,
                 "wallclock": train_elapsed(),
                 "tokens_seen": (step + 1) * tokens_per_step,
                 "train_loss": loss_val,
                 "lr": lr,
                 "grad_norm": grad_norm,
-                "tokens_per_sec": steps_in_interval * tokens_per_step / interval_time,
-            })
+                "step_time_ms": step_time_sec * 1000.0,
+                "tokens_per_sec": tokens_per_step / step_time_sec,
+            }
+            if gpu_peak_tflops is not None:
+                record["mfu"] = (flops_per_step / step_time_sec) / (gpu_peak_tflops * 1e12)
+            if device.type == "cuda":
+                record["peak_mem_allocated_mb"] = torch.cuda.max_memory_allocated(device) / (1024 ** 2)
+                record["peak_mem_reserved_mb"] = torch.cuda.max_memory_reserved(device) / (1024 ** 2)
+            elif device.type == "mps" and hasattr(torch.mps, "current_allocated_memory"):
+                record["mem_allocated_mb"] = torch.mps.current_allocated_memory() / (1024 ** 2)
+            if step >= warmup_end_step:
+                steady_steps += steps_in_interval
+                steady_time += interval_time
+            logger.log(record)
+            interval_start = time.perf_counter()
+            steps_in_interval = 0
+
+        # 预热/编译结束边界：重置统计起点，使后续稳态指标完全不含 compile 耗时
+        if step == warmup_end_step - 1:
+            if not is_log_step:
+                if device.type == "cuda":
+                    torch.cuda.synchronize(device)
+                elif device.type == "mps" and hasattr(torch.mps, "synchronize"):
+                    torch.mps.synchronize()
             interval_start = time.perf_counter()
             steps_in_interval = 0
 
@@ -179,15 +213,25 @@ def train(cfg: Config):
             ckpt.save_checkpoint(model, optimizer, step + 1, tmp_path, extra=extra)
             os.replace(tmp_path, ckpt_path)
 
-    # 最终评估：完整验证集（报告里用这个数）
+    # 最终评估：完整验证集（报告里用这个数）+ 稳态性能与全局显存峰值汇总
     final_val_loss = evaluate_loss(model, val_data, full_starts, cfg.context_length, cfg.eval_batch_size, device)
-    logger.log({
+    final_record = {
         "step": cfg.max_iters,
         "wallclock": train_elapsed(),
         "final_val_loss": final_val_loss,
         "final_val_ppl": math.exp(final_val_loss),
         "final_val_tokens": len(full_starts) * cfg.context_length,
-    })
+    }
+    if steady_steps > 0 and steady_time > 0:
+        steady_step_sec = steady_time / steady_steps
+        final_record["steady_step_time_ms"] = steady_step_sec * 1000.0
+        final_record["steady_tokens_per_sec"] = tokens_per_step / steady_step_sec
+        if gpu_peak_tflops is not None:
+            final_record["steady_mfu"] = (flops_per_step / steady_step_sec) / (gpu_peak_tflops * 1e12)
+    if device.type == "cuda":
+        final_record["peak_mem_allocated_mb"] = torch.cuda.max_memory_allocated(device) / (1024 ** 2)
+        final_record["peak_mem_reserved_mb"] = torch.cuda.max_memory_reserved(device) / (1024 ** 2)
+    logger.log(final_record)
     logger.finish()
 
 
